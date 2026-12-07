@@ -1144,6 +1144,35 @@ function exportPng() {
   draw();
 }
 $("#export-png").addEventListener("click", exportPng);
+const BUILDING_LIBRARY_KEY = "thaeta.urban-dev.building-types";
+function sendToCity() {
+  if (!plan.rooms.length) {
+    setStatus("Draw the building first, then send it to the City Planner.");
+    return;
+  }
+  const bt = buildingType(plan);
+  let list = [];
+  try {
+    list = JSON.parse(localStorage.getItem(BUILDING_LIBRARY_KEY) || "[]");
+  } catch {
+    list = [];
+  }
+  if (!Array.isArray(list)) list = [];
+  const i = list.findIndex((x) => x && x.name === bt.name);
+  if (i >= 0) list[i] = bt;
+  else {
+    if (list.length >= 20) list.shift();
+    list.push(bt);
+  }
+  try {
+    localStorage.setItem(BUILDING_LIBRARY_KEY, JSON.stringify(list));
+  } catch {
+    setStatus("Could not save this design in the browser. Use Export for City Planner to download a file instead.");
+    return;
+  }
+  setStatus(`Sent “${bt.name}” to the City Planner. Open City Planner — it will be in the Buildings palette.`);
+}
+$("#send-city").addEventListener("click", sendToCity);
 $("#export-building").addEventListener("click", () => {
   if (!plan.rooms.length) {
     setStatus("Draw the building first, then export it for the City Planner.");
@@ -1152,7 +1181,7 @@ $("#export-building").addEventListener("click", () => {
   const bt = buildingType(plan);
   const slug = bt.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "building";
   download(`${slug}.building-type.json`, new Blob([JSON.stringify(bt, null, 2)], { type: "application/json" }));
-  setStatus(`Exported ${slug}.building-type.json. In the City Planner, use "Import from Home Design Planner".`);
+  setStatus(`Exported ${slug}.building-type.json. In the City Planner, use "Import from Home Design Planner" or Send to City.`);
 });
 
 // ---------- start ----------
