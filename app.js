@@ -3,7 +3,7 @@ import {
   addRoom, bounds, centroid, collinearOverlap, cleanPolygon, dist, edgeOf, emptyPlan, estimateCost, formatFeet,
   formatMoney, formatNumber, inwardNormal, makeOpening, newId, nearestWall, openingGeometry,
   parsePlan, planTotals, pointInPolygon, projectToSegment, rectPoints, removeRoom, roomStats,
-  samplePlan, serializePlan, snap, translateRoom, isValidRoomShape,
+  samplePlan, serializePlan, snap, translateRoom, isValidRoomShape, buildingTotals, buildingType,
 } from "./plan.js";
 
 const STORAGE_KEY = "home-design-planner:v1";
@@ -792,7 +792,7 @@ function finishPoly() {
   if (!draft || draft.kind !== "poly") return;
   const pts = cleanPolygon(draft.points);
   if (!isValidRoomShape(pts)) {
-    setStatus("Need at least three corners that enclose some area.");
+    setStatus("Need at least three corners that enclose some area, with no edges crossing.");
     return;
   }
   pushUndo();
@@ -907,7 +907,9 @@ function renderSelection() {
     });
     $("#sel-dup").addEventListener("click", () => {
       pushUndo();
-      const copy = addRoom(plan, `${item.name} copy`, item.points.map((p) => ({ x: p.x + 2, y: p.y + 2 })));
+      // place the copy right next to the original (sharing a wall) so it does not overlap it
+      const bb = bounds(item.points);
+      const copy = addRoom(plan, `${item.name} copy`, item.points.map((p) => ({ x: p.x + bb.width, y: p.y })));
       selected = { kind: "room", id: copy.id };
       afterChange();
     });
@@ -968,18 +970,23 @@ function renderTotals() {
   const t = planTotals(plan);
   $("#hero-sf").textContent = formatNumber(t.totalSqFt, 0);
   $("#hero-rooms").textContent = `${t.rooms} room${t.rooms === 1 ? "" : "s"}`;
+  $("#overlap-warn").hidden = !(t.overlapSqFt > 0.05);
   $("#stats").innerHTML = [
     ["Wall length (unique)", `${formatNumber(t.wallLF, 0)} LF`],
     ["Exterior walls", `${formatNumber(t.exteriorLF, 0)} LF`],
-    ["Interior walls (shared)", `${formatNumber(t.interiorLF, 0)} LF`],
+    ["Interior walls", `${formatNumber(t.interiorLF, 0)} LF`],
     ["Doors / windows", `${t.doors} / ${t.windows}`],
+    ...(t.overlapSqFt > 0.05 ? [["Overlapping rooms", `${formatNumber(t.overlapSqFt, 1)} SF counted once`]] : []),
   ]
     .map(([k, v]) => `<li><span class="k">${k}</span><span class="v">${v}</span></li>`)
     .join("");
-  const cost = estimateCost({ totalSqFt: t.totalSqFt, rate: plan.rate, finish: plan.finish, contingencyPercent: plan.contingency });
+  const b = buildingTotals(plan);
+  const cost = b.cost;
+  $("#gfa").textContent = `${formatNumber(b.grossFloorAreaSqFt, 0)} SF`;
   $("#eff-rate").textContent = `$${formatNumber(cost.effectiveRate, 2)}/SF`;
   $("#cost-total").textContent = formatMoney(cost.total);
-  $("#cost-detail").textContent = `Base ${formatMoney(cost.base)} + contingency ${formatMoney(cost.contingency)}. Example assumptions only, not a bid.`;
+  const perUnit = b.units > 0 ? ` · ${formatMoney(cost.total / b.units)} per unit` : "";
+  $("#cost-detail").textContent = `${formatNumber(b.grossFloorAreaSqFt, 0)} SF of floor (${formatNumber(b.footprintSqFt, 0)} SF × ${b.floors} floor${b.floors === 1 ? "" : "s"}). Base ${formatMoney(cost.base)} + contingency ${formatMoney(cost.contingency)}${perUnit}. Example assumptions only, not a bid.`;
 }
 
 function bindInputs() {
@@ -992,19 +999,29 @@ function bindInputs() {
     finish.value = plan.finish;
     $("#contingency").value = plan.contingency;
     $("#snap").value = String(plan.snap);
+    $("#bname").value = plan.buildingName;
+    $("#floors").value = plan.floors;
+    $("#units").value = plan.units;
   };
   sync();
   bindInputs.sync = sync;
-  $("#rate").addEventListener("input", (e) => {
-    const n = Number(e.target.value);
-    plan.rate = Number.isFinite(n) && n >= 0 ? n : 0;
-    renderTotals();
-    save();
-  });
-  $("#contingency").addEventListener("input", (e) => {
-    const n = Number(e.target.value);
-    plan.contingency = Number.isFinite(n) && n >= 0 ? Math.min(100, n) : 0;
-    renderTotals();
+  // numeric inputs: ignore blank or out-of-range values (Number("") is 0) and flag them
+  const bindNum = (sel, lo, hi, apply) =>
+    $(sel).addEventListener("input", (e) => {
+      const n = Number(e.target.value);
+      const ok = e.target.value !== "" && Number.isFinite(n) && n >= lo && n <= hi;
+      e.target.classList.toggle("invalid", !ok);
+      if (!ok) return;
+      apply(n);
+      renderTotals();
+      save();
+    });
+  bindNum("#rate", 0, 100000, (n) => (plan.rate = n));
+  bindNum("#contingency", 0, 100, (n) => (plan.contingency = n));
+  bindNum("#floors", 1, 200, (n) => (plan.floors = Math.round(n)));
+  bindNum("#units", 0, 5000, (n) => (plan.units = Math.round(n)));
+  $("#bname").addEventListener("input", (e) => {
+    plan.buildingName = e.target.value.trim().slice(0, 60) || "My building";
     save();
   });
   finish.addEventListener("change", () => {
@@ -1107,7 +1124,7 @@ function exportPng() {
   render(c, w, h - footer, v, { interactive: false });
   selected = savedSel;
   const t = planTotals(plan);
-  const cost = estimateCost({ totalSqFt: t.totalSqFt, rate: plan.rate, finish: plan.finish, contingencyPercent: plan.contingency });
+  const cost = buildingTotals(plan).cost;
   c.fillStyle = "#1c1916";
   c.fillRect(0, h - footer, w, footer);
   c.fillStyle = "#f6f1e8";
@@ -1127,6 +1144,16 @@ function exportPng() {
   draw();
 }
 $("#export-png").addEventListener("click", exportPng);
+$("#export-building").addEventListener("click", () => {
+  if (!plan.rooms.length) {
+    setStatus("Draw the building first, then export it for the City Planner.");
+    return;
+  }
+  const bt = buildingType(plan);
+  const slug = bt.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "building";
+  download(`${slug}.building-type.json`, new Blob([JSON.stringify(bt, null, 2)], { type: "application/json" }));
+  setStatus(`Exported ${slug}.building-type.json. In the City Planner, use "Import from Home Design Planner".`);
+});
 
 // ---------- start ----------
 new ResizeObserver(resize).observe(wrap);
@@ -1139,4 +1166,3 @@ renderSelection();
 renderTotals();
 updateUndoButtons();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
-window.__plan = () => plan; // handy for debugging in the console

@@ -79,8 +79,114 @@ export function cleanPolygon(points) {
   return out;
 }
 
+/** True if segments p1-p2 and p3-p4 touch or cross (collinear overlaps included). */
+export function segmentsIntersect(p1, p2, p3, p4, eps = 1e-9) {
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const onSeg = (p, q, r) =>
+    Math.min(p.x, r.x) - eps <= q.x && q.x <= Math.max(p.x, r.x) + eps &&
+    Math.min(p.y, r.y) - eps <= q.y && q.y <= Math.max(p.y, r.y) + eps;
+  const d1 = cross(p3, p4, p1);
+  const d2 = cross(p3, p4, p2);
+  const d3 = cross(p1, p2, p3);
+  const d4 = cross(p1, p2, p4);
+  if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))) return true;
+  if (Math.abs(d1) <= eps && onSeg(p3, p1, p4)) return true;
+  if (Math.abs(d2) <= eps && onSeg(p3, p2, p4)) return true;
+  if (Math.abs(d3) <= eps && onSeg(p1, p3, p2)) return true;
+  if (Math.abs(d4) <= eps && onSeg(p1, p4, p2)) return true;
+  return false;
+}
+
+/** A room outline must not cross or touch itself (a figure-8 has a meaningless shoelace area). */
+export function isSimplePolygon(points) {
+  const n = points.length;
+  for (let i = 0; i < n; i += 1) {
+    const a1 = points[i];
+    const a2 = points[(i + 1) % n];
+    for (let j = i + 1; j < n; j += 1) {
+      const b1 = points[j];
+      const b2 = points[(j + 1) % n];
+      const adjacent = j === i + 1 || (i === 0 && j === n - 1);
+      if (adjacent) {
+        // neighbours share one corner; they must not fold back over each other
+        const shared = j === i + 1 ? a2 : a1;
+        const other1 = j === i + 1 ? a1 : a2;
+        const other2 = j === i + 1 ? b2 : b1;
+        const cr = (other1.x - shared.x) * (other2.y - shared.y) - (other1.y - shared.y) * (other2.x - shared.x);
+        const dot = (other1.x - shared.x) * (other2.x - shared.x) + (other1.y - shared.y) * (other2.y - shared.y);
+        if (Math.abs(cr) < 1e-9 && dot > 0) return false;
+        continue;
+      }
+      if (segmentsIntersect(a1, a2, b1, b2)) return false;
+    }
+  }
+  return true;
+}
+
 export function isValidRoomShape(points) {
-  return Array.isArray(points) && points.length >= 3 && polygonArea(points) > EPS;
+  return Array.isArray(points) && points.length >= 3 && polygonArea(points) > EPS && isSimplePolygon(points);
+}
+
+/**
+ * Exact area of the union of simple polygons (overlaps counted once).
+ * Vertical-slab sweep: between consecutive "event" x values (all corners and all edge crossings)
+ * the covered height changes linearly, so width x height-at-the-middle is exact for each slab.
+ */
+export function unionArea(polygons) {
+  const polys = polygons.filter((p) => Array.isArray(p) && p.length >= 3);
+  if (!polys.length) return 0;
+  const edges = [];
+  const xs = [];
+  for (const p of polys) {
+    for (let i = 0; i < p.length; i += 1) {
+      edges.push([p[i], p[(i + 1) % p.length]]);
+      xs.push(p[i].x);
+    }
+  }
+  for (let i = 0; i < edges.length; i += 1) {
+    const [a, b] = edges[i];
+    for (let j = i + 1; j < edges.length; j += 1) {
+      const [c, d] = edges[j];
+      const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den;
+      const u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+      if (t > 0 && t < 1 && u > 0 && u < 1) xs.push(a.x + t * (b.x - a.x));
+    }
+  }
+  xs.sort((m, n) => m - n);
+  let area = 0;
+  for (let k = 0; k + 1 < xs.length; k += 1) {
+    const x0 = xs[k];
+    const x1 = xs[k + 1];
+    if (x1 - x0 < 1e-12) continue;
+    const xm = (x0 + x1) / 2;
+    const spans = [];
+    for (const p of polys) {
+      const ys = [];
+      for (let i = 0; i < p.length; i += 1) {
+        const a = p[i];
+        const b = p[(i + 1) % p.length];
+        if ((a.x <= xm && b.x > xm) || (b.x <= xm && a.x > xm)) ys.push(a.y + ((xm - a.x) * (b.y - a.y)) / (b.x - a.x));
+      }
+      ys.sort((m, n) => m - n);
+      for (let i = 0; i + 1 < ys.length; i += 2) spans.push([ys[i], ys[i + 1]]);
+    }
+    spans.sort((m, n) => m[0] - n[0]);
+    let covered = 0;
+    let lo = -Infinity;
+    let hi = -Infinity;
+    for (const [s0, s1] of spans) {
+      if (s0 > hi) {
+        if (hi > lo) covered += hi - lo;
+        lo = s0;
+        hi = s1;
+      } else if (s1 > hi) hi = s1;
+    }
+    if (hi > lo) covered += hi - lo;
+    area += covered * (x1 - x0);
+  }
+  return area;
 }
 
 export function bounds(points) {
@@ -237,42 +343,85 @@ export function collinearOverlap(a1, b1, a2, b2, tol = 1e-4) {
   return Math.max(0, hi - lo);
 }
 
-/** Total length where walls of different rooms sit on top of each other. */
-export function sharedWallLF(plan) {
-  let shared = 0;
-  const rooms = plan.rooms;
-  for (let i = 0; i < rooms.length; i += 1) {
-    for (let j = i + 1; j < rooms.length; j += 1) {
-      for (let e1 = 0; e1 < rooms[i].points.length; e1 += 1) {
-        const s1 = edgeOf(rooms[i], e1);
-        for (let e2 = 0; e2 < rooms[j].points.length; e2 += 1) {
-          const s2 = edgeOf(rooms[j], e2);
-          shared += collinearOverlap(s1.a, s1.b, s2.a, s2.b);
-        }
+/**
+ * Unique wall length. Collinear edges from any rooms are merged so a wall drawn twice counts once.
+ * Each merged piece is then classed by looking just past both faces: if there is room on both sides it is
+ * an interior wall, otherwise exterior. This stays right when rooms share walls, overlap, or leave gaps.
+ */
+export function wallStats(plan) {
+  const groups = [];
+  for (const room of plan.rooms) {
+    for (let e = 0; e < room.points.length; e += 1) {
+      const { a, b } = edgeOf(room, e);
+      const len = dist(a, b);
+      if (len < EPS) continue;
+      let ux = (b.x - a.x) / len;
+      let uy = (b.y - a.y) / len;
+      if (ux < -EPS || (Math.abs(ux) <= EPS && uy < 0)) {
+        ux = -ux;
+        uy = -uy;
       }
+      const c = a.x * uy - a.y * ux; // signed distance of the line from the origin
+      let g = groups.find((q) => Math.abs(q.ux * uy - q.uy * ux) < 1e-9 && Math.abs(q.c - c) < 1e-4);
+      if (!g) {
+        g = { ux, uy, c, spans: [] };
+        groups.push(g);
+      }
+      const s1 = a.x * g.ux + a.y * g.uy;
+      const s2 = b.x * g.ux + b.y * g.uy;
+      g.spans.push([Math.min(s1, s2), Math.max(s1, s2)]);
     }
   }
-  return shared;
+  const inAnyRoom = (p) => plan.rooms.some((r) => pointInPolygon(p, r.points));
+  let unique = 0;
+  let exterior = 0;
+  let interior = 0;
+  for (const g of groups) {
+    const cuts = [...new Set(g.spans.flat())].sort((m, n) => m - n);
+    for (let k = 0; k + 1 < cuts.length; k += 1) {
+      const s0 = cuts[k];
+      const s1 = cuts[k + 1];
+      if (s1 - s0 < EPS) continue;
+      const sm = (s0 + s1) / 2;
+      if (!g.spans.some(([lo, hi]) => lo <= sm && sm <= hi)) continue;
+      const len = s1 - s0;
+      unique += len;
+      // point on the wall: origin-projection along the normal plus distance along the line
+      const nx = g.uy;
+      const ny = -g.ux;
+      const px = g.ux * sm + nx * g.c;
+      const py = g.uy * sm + ny * g.c;
+      const off = 0.01;
+      const sideA = inAnyRoom({ x: px + nx * off, y: py + ny * off });
+      const sideB = inAnyRoom({ x: px - nx * off, y: py - ny * off });
+      if (sideA && sideB) interior += len;
+      else exterior += len;
+    }
+  }
+  return { uniqueLF: unique, exteriorLF: exterior, interiorLF: interior };
 }
 
 export function planTotals(plan) {
-  let totalSqFt = 0;
+  let roomSqFt = 0;
   let perimeterLF = 0;
   for (const room of plan.rooms) {
     const s = roomStats(room);
-    totalSqFt += s.areaSqFt;
+    roomSqFt += s.areaSqFt;
     perimeterLF += s.perimeterLF;
   }
-  const sharedLF = sharedWallLF(plan);
+  const grossSqFt = unionArea(plan.rooms.map((r) => r.points));
+  const walls = wallStats(plan);
   const doors = plan.openings.filter((o) => o.type === "door").length;
   const windows = plan.openings.filter((o) => o.type === "window").length;
+  const overlapSqFt = Math.max(0, roomSqFt - grossSqFt);
   return {
     rooms: plan.rooms.length,
-    totalSqFt,
-    // Walls drawn by two rooms count once, so wall LF is unique wall length.
-    wallLF: perimeterLF - sharedLF,
-    interiorLF: sharedLF,
-    exteriorLF: perimeterLF - 2 * sharedLF,
+    totalSqFt: grossSqFt, // footprint of all rooms with overlaps counted once
+    roomSqFt, // plain sum of room areas (bigger than totalSqFt when rooms overlap)
+    overlapSqFt: overlapSqFt < 1e-6 ? 0 : overlapSqFt,
+    wallLF: walls.uniqueLF,
+    interiorLF: walls.interiorLF,
+    exteriorLF: walls.exteriorLF,
     perimeterSumLF: perimeterLF,
     doors,
     windows,
@@ -297,10 +446,11 @@ export function estimateCost({ totalSqFt, rate, finish, contingencyPercent }) {
 
 export function formatFeet(ft) {
   if (!Number.isFinite(ft)) return "";
-  const totalInches = Math.round(ft * 12);
-  const feet = Math.trunc(totalInches / 12);
-  const inches = Math.abs(totalInches % 12);
-  return inches ? `${feet}' ${inches}"` : `${feet}'`;
+  const totalInches = Math.round(Math.abs(ft) * 12);
+  const sign = ft < 0 && totalInches > 0 ? "-" : "";
+  const feet = Math.floor(totalInches / 12);
+  const inches = totalInches % 12;
+  return inches ? `${sign}${feet}' ${inches}"` : `${sign}${feet}'`;
 }
 
 export function formatNumber(n, digits = 0) {
@@ -320,6 +470,9 @@ export function emptyPlan() {
     rate: DEFAULT_RATE,
     finish: "standard",
     contingency: DEFAULT_CONTINGENCY,
+    buildingName: "My building",
+    floors: 1, // identical floors stacked on this footprint
+    units: 1, // dwelling units in the whole building
     rooms: [],
     openings: [],
     labels: [],
@@ -380,7 +533,7 @@ export function samplePlan() {
 
 const clampNum = (v, lo, hi, fallback) => {
   const n = Number(v);
-  if (!Number.isFinite(n)) return fallback;
+  if (v === null || v === "" || typeof v === "boolean" || !Number.isFinite(n)) return fallback;
   return Math.min(hi, Math.max(lo, n));
 };
 
@@ -395,6 +548,9 @@ export function parsePlan(input) {
   plan.rate = clampNum(raw.rate, 0, 100000, DEFAULT_RATE);
   plan.finish = FINISH_LEVELS[raw.finish] ? raw.finish : "standard";
   plan.contingency = clampNum(raw.contingency, 0, 100, DEFAULT_CONTINGENCY);
+  plan.buildingName = typeof raw.buildingName === "string" && raw.buildingName.trim() ? raw.buildingName.trim().slice(0, 60) : "My building";
+  plan.floors = Math.round(clampNum(raw.floors, 1, 200, 1));
+  plan.units = Math.round(clampNum(raw.units, 0, 5000, 1));
   const ids = new Set();
   for (const r of raw.rooms.slice(0, 500)) {
     if (!r || !Array.isArray(r.points)) continue;
@@ -437,4 +593,40 @@ export function parsePlan(input) {
 
 export function serializePlan(plan) {
   return JSON.stringify(plan, null, 2);
+}
+
+export const BUILDING_TYPE_SCHEMA = "urban-dev/building-type";
+export const BUILDING_TYPE_VERSION = 1;
+
+/** Gross floor area and EXAMPLE cost of the whole building: footprint x floors. */
+export function buildingTotals(plan) {
+  const t = planTotals(plan);
+  const floors = Math.max(1, Math.round(plan.floors || 1));
+  const grossFloorAreaSqFt = t.totalSqFt * floors;
+  const cost = estimateCost({ totalSqFt: grossFloorAreaSqFt, rate: plan.rate, finish: plan.finish, contingencyPercent: plan.contingency });
+  return { footprintSqFt: t.totalSqFt, floors, grossFloorAreaSqFt, units: plan.units, cost };
+}
+
+/** Building-type file for the City Planner (schema "urban-dev/building-type", see SCHEMA.md). */
+export function buildingType(plan) {
+  const b = buildingTotals(plan);
+  const r = (n, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
+  return {
+    schema: BUILDING_TYPE_SCHEMA,
+    version: BUILDING_TYPE_VERSION,
+    source: "home-design-planner",
+    name: plan.buildingName || "My building",
+    footprintSqFt: r(b.footprintSqFt),
+    floors: b.floors,
+    grossFloorAreaSqFt: r(b.grossFloorAreaSqFt),
+    units: b.units,
+    estimatedCost: Math.round(b.cost.total),
+    costBasis: {
+      note: "EXAMPLE assumptions, not market data",
+      baseRatePerSqFt: plan.rate,
+      finish: plan.finish,
+      finishMultiplier: b.cost.multiplier,
+      contingencyPercent: plan.contingency,
+    },
+  };
 }

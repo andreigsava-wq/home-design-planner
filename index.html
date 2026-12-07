@@ -20,9 +20,17 @@
       </svg>
       <div>
         <h1>Home Design Planner</h1>
-        <p class="lede">Sketch a floor plan on a grid. Rooms, doors and windows, with live square feet, wall length and a rough build cost. Not a design or a bid.</p>
+        <p class="lede">Sketch one building on a grid: rooms, doors and windows, with live floor area, wall length and a rough build cost. Set floors and units, then export it as a building type for the City Planner. Not a design or a bid.</p>
       </div>
     </header>
+    <nav class="flow" aria-label="Urban development toolkit">
+      <span class="flow-label">Urban development toolkit</span>
+      <a href="../home-design-planner/" aria-current="page" title="Design one building type"><span class="n">1</span>Building</a>
+      <span class="arrow" aria-hidden="true">→</span>
+      <a href="../city-planner/" title="Lay out zones and streets"><span class="n">2</span>Site</a>
+      <span class="arrow" aria-hidden="true">→</span>
+      <a href="../infrastructure-estimator/" title="Price streets and utilities"><span class="n">3</span>Infrastructure</a>
+    </nav>
 
     <div class="banner"><strong>Example cost numbers.</strong> The $/SF rate and finish multipliers are made-up starting points you can edit. They are not market data. Use your own local costs.</div>
 
@@ -76,9 +84,9 @@
         <section class="assumptions" aria-labelledby="assump-title">
           <h2 id="assump-title">How the numbers work</h2>
           <ul>
-            <li>Room area uses the polygon area of the shape you drew, in square feet.</li>
-            <li>Wall LF is the unique wall length. A wall shared by two rooms is counted once, so it matches what you would frame.</li>
-            <li>Cost = total SF × base $/SF × finish multiplier, plus contingency. <strong>All rates and multipliers are EXAMPLE assumptions.</strong></li>
+            <li>Room area is the area of the shape you drew, in square feet. Floor area is the footprint of all rooms together, so overlapping rooms are counted once.</li>
+            <li>Wall LF is the unique wall length: a wall drawn by two rooms counts once. A wall with rooms on both sides is interior, otherwise exterior.</li>
+            <li>Cost = gross floor area (footprint × floors) × base $/SF × finish multiplier, plus contingency. <strong>All rates and multipliers are EXAMPLE assumptions.</strong></li>
             <li>Drawings are sketches for thinking, not construction documents.</li>
           </ul>
         </section>
@@ -88,10 +96,23 @@
         <div class="panel-head"><h2 id="results-title">Totals</h2></div>
         <div class="hero">
           <div class="hero-value" id="hero-sf">0</div>
-          <div class="hero-label"><strong>Total SF</strong><span id="hero-rooms">0 rooms</span></div>
+          <div class="hero-label"><strong>Floor area, SF</strong><span id="hero-rooms">0 rooms</span></div>
         </div>
         <ul class="stats" id="stats"></ul>
+        <p class="hint" id="overlap-warn" hidden>Some rooms overlap. Floor area and cost count the overlap once. Room labels still show each room's own area.</p>
 
+        <h2 class="section-title cost-title">Building</h2>
+        <div class="grid-2 cost-grid">
+          <div class="field" style="grid-column: 1 / -1"><label for="bname">Building type name</label><input id="bname" type="text" maxlength="60"></div>
+          <div class="field">
+            <label for="floors">Floors (same plan)</label>
+            <div class="field-control"><input id="floors" type="number" inputmode="numeric" min="1" max="200" step="1"></div>
+          </div>
+          <div class="field">
+            <label for="units">Dwelling units</label>
+            <div class="field-control"><input id="units" type="number" inputmode="numeric" min="0" max="5000" step="1"></div>
+          </div>
+        </div>
         <h2 class="section-title cost-title">Rough build cost <span class="example-flag">Example</span></h2>
         <div class="grid-2 cost-grid">
           <div class="field">
@@ -110,6 +131,10 @@
             <label>Effective $/SF</label>
             <output class="readout" id="eff-rate">$0</output>
           </div>
+          <div class="field" style="grid-column: 1 / -1">
+            <label>Gross floor area (footprint × floors)</label>
+            <output class="readout" id="gfa">0 SF</output>
+          </div>
         </div>
         <div class="cost-total">
           <span class="label">Estimate</span>
@@ -117,6 +142,8 @@
         </div>
         <p class="hint" id="cost-detail"></p>
 
+        <button type="button" class="btn btn-flow" id="export-building">Export for City Planner →</button>
+        <p class="hint">Saves this plan as a building type (footprint, floors, units, example cost) that the City Planner can place on parcels.</p>
         <div class="actions">
           <button type="button" class="btn" id="export-png">Export PNG</button>
           <button type="button" class="btn" id="export-json">Export JSON</button>
