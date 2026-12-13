@@ -4,6 +4,7 @@ import {
   formatMoney, formatNumber, inwardNormal, makeOpening, newId, nearestWall, openingGeometry,
   parsePlan, planTotals, pointInPolygon, projectToSegment, rectPoints, removeRoom, roomStats,
   samplePlan, serializePlan, snap, translateRoom, isValidRoomShape, buildingTotals, buildingType,
+  drywallQuantities, wallSchedule,
 } from "./plan.js";
 
 const STORAGE_KEY = "home-design-planner:v1";
@@ -968,6 +969,10 @@ function deleteSelected() {
 // ---------- totals + cost ----------
 function renderTotals() {
   const t = planTotals(plan);
+  const drywall = drywallQuantities(plan);
+  const heightLabel = Number.isInteger(drywall.heightFt)
+    ? formatNumber(drywall.heightFt, 0)
+    : String(Math.round(drywall.heightFt * 100) / 100);
   $("#hero-sf").textContent = formatNumber(t.totalSqFt, 0);
   $("#hero-rooms").textContent = `${t.rooms} room${t.rooms === 1 ? "" : "s"}`;
   $("#overlap-warn").hidden = !(t.overlapSqFt > 0.05);
@@ -976,6 +981,7 @@ function renderTotals() {
     ["Exterior walls", `${formatNumber(t.exteriorLF, 0)} LF`],
     ["Interior walls", `${formatNumber(t.interiorLF, 0)} LF`],
     ["Doors / windows", `${t.doors} / ${t.windows}`],
+    ["Drywall face, net", `${formatNumber(drywall.netFaceSqFt, 0)} SF at ${heightLabel} ft`],
     ...(t.overlapSqFt > 0.05 ? [["Overlapping rooms", `${formatNumber(t.overlapSqFt, 1)} SF counted once`]] : []),
   ]
     .map(([k, v]) => `<li><span class="k">${k}</span><span class="v">${v}</span></li>`)
@@ -1002,6 +1008,7 @@ function bindInputs() {
     $("#bname").value = plan.buildingName;
     $("#floors").value = plan.floors;
     $("#units").value = plan.units;
+    $("#wall-height").value = plan.wallHeight;
   };
   sync();
   bindInputs.sync = sync;
@@ -1020,6 +1027,7 @@ function bindInputs() {
   bindNum("#contingency", 0, 100, (n) => (plan.contingency = n));
   bindNum("#floors", 1, 200, (n) => (plan.floors = Math.round(n)));
   bindNum("#units", 0, 5000, (n) => (plan.units = Math.round(n)));
+  bindNum("#wall-height", 6, 30, (n) => (plan.wallHeight = n));
   $("#bname").addEventListener("input", (e) => {
     plan.buildingName = e.target.value.trim().slice(0, 60) || "My building";
     save();
@@ -1066,6 +1074,7 @@ $("#new-plan").addEventListener("click", () => {
   fresh.rate = plan.rate;
   fresh.finish = plan.finish;
   fresh.contingency = plan.contingency;
+  fresh.wallHeight = plan.wallHeight;
   loadPlan(fresh, "Blank plan. Pick Rectangle or Polyline to draw the first room.");
 });
 $("#clear-saved").addEventListener("click", () => {
@@ -1182,6 +1191,17 @@ $("#export-building").addEventListener("click", () => {
   const slug = bt.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "building";
   download(`${slug}.building-type.json`, new Blob([JSON.stringify(bt, null, 2)], { type: "application/json" }));
   setStatus(`Exported ${slug}.building-type.json. In the City Planner, use "Import from Home Design Planner" or Send to City.`);
+});
+$("#export-walls").addEventListener("click", () => {
+  if (!plan.rooms.length) {
+    setStatus("Draw the building first, then export the wall schedule.");
+    return;
+  }
+  const schedule = wallSchedule(plan);
+  const slug = schedule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "building";
+  download(`${slug}.wall-schedule.json`, new Blob([JSON.stringify(schedule, null, 2)], { type: "application/json" }));
+  const one = schedule.oneFloor;
+  setStatus(`Exported ${slug}.wall-schedule.json. ${formatNumber(one.wallLF, 0)} LF of wall, ${formatNumber(one.netFaceSqFt, 0)} SF of drywall face on one floor. Room lines match the Drywall Estimator.`);
 });
 
 // ---------- start ----------

@@ -4,7 +4,8 @@ import {
   projectToSegment, nearestWall, makeOpening, openingGeometry, inwardNormal, collinearOverlap,
   planTotals, estimateCost, FINISH_LEVELS, emptyPlan, addRoom, removeRoom, translateRoom,
   samplePlan, parsePlan, serializePlan, formatFeet, formatMoney, unionArea, isSimplePolygon, isValidRoomShape,
-  wallStats, segmentsIntersect, buildingType, buildingTotals,
+  wallStats, segmentsIntersect, buildingType, buildingTotals, wallPieces, wallSchedule, drywallQuantities,
+  rectangleSides, roomBox, DEFAULT_WALL_HEIGHT, DOOR_OPENING_HEIGHT, WINDOW_OPENING_HEIGHT,
 } from "./plan.js";
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -254,5 +255,205 @@ assert.equal(bpJunk.buildingName, "My building");
 assert.equal(parsePlan({ rooms: [], floors: null }).floors, 1);
 // overlap still counted once in the exported footprint
 assert.equal(buildingTotals(ov).footprintSqFt, 150);
+
+// ---- wall schedule for the Drywall Estimator ----
+// lengths still match the classifier after pieces carry openings
+const pieceSum = (p) => wallPieces(p).reduce((s, w) => s + w.lengthFt, 0);
+close(pieceSum(three), wallStats(three).uniqueLF);
+close(pieceSum(ov), wallStats(ov).uniqueLF);
+close(pieceSum(gapPlan), wallStats(gapPlan).uniqueLF);
+
+// two rooms, one shared wall. The door is drawn on both faces and must count once.
+// The window is only on the exterior.
+const share = emptyPlan();
+const left = addRoom(share, "Left", sq(0, 0, 10, 10));
+const right = addRoom(share, "Right", sq(10, 0, 20, 10));
+const doorA = makeOpening(left, 1, 5, "door", 3);
+const doorB = makeOpening(right, 3, 5, "door", 6); // same place, wider copy
+const winA = makeOpening(left, 0, 5, "window", 4);
+share.openings.push(doorA, doorB, winA);
+const sched = wallSchedule(share);
+assert.equal(sched.schema, "urban-dev/wall-schedule");
+assert.equal(sched.version, 1);
+assert.equal(sched.source, "home-design-planner");
+assert.equal(sched.wallHeightFt, DEFAULT_WALL_HEIGHT);
+assert.equal(sched.floors, 1);
+const sharedWall = sched.walls.filter((w) => w.kind === "interior");
+const outsideWalls = sched.walls.filter((w) => w.kind === "exterior");
+assert.equal(sharedWall.length, 1);
+assert.equal(sharedWall[0].lengthFt, 10);
+assert.equal(sharedWall[0].heightFt, 8);
+assert.equal(sharedWall[0].sides, 2);
+assert.equal(sharedWall[0].openings.length, 1);
+assert.equal(sharedWall[0].openings[0].type, "door");
+assert.equal(sharedWall[0].openings[0].widthFt, 6); // wider of the two copies
+assert.equal(sharedWall[0].openings[0].heightFt, DOOR_OPENING_HEIGHT);
+assert.equal(outsideWalls.reduce((s, w) => s + w.lengthFt, 0), 60);
+assert.equal(outsideWalls.every((w) => w.sides === 1), true);
+const extWindow = outsideWalls.flatMap((w) => w.openings).find((o) => o.type === "window");
+assert.equal(extWindow.widthFt, 4);
+assert.equal(extWindow.heightFt, WINDOW_OPENING_HEIGHT);
+// face SF: exterior 60×8×1 + interior 10×8×2, minus the door on both sides and the window on one
+assert.equal(sched.oneFloor.exteriorLF, 60);
+assert.equal(sched.oneFloor.interiorLF, 10);
+assert.equal(sched.oneFloor.wallLF, 70);
+assert.equal(sched.oneFloor.grossFaceSqFt, 60 * 8 + 10 * 8 * 2);
+assert.equal(sched.oneFloor.openingFaceSqFt, 6 * 7 * 2 + 4 * 5 * 1);
+assert.equal(sched.oneFloor.netFaceSqFt, sched.oneFloor.grossFaceSqFt - sched.oneFloor.openingFaceSqFt);
+assert.equal(sched.oneFloor.doors, 1);
+assert.equal(sched.oneFloor.windows, 1);
+assert.equal(sched.oneFloor.ceilingSqFt, 200);
+// rooms[] is the estimator's shape. Shared wall is in BOTH rooms; the door is only on Left.
+assert.equal(sched.rooms.length, 2);
+for (const room of sched.rooms) {
+  assert.equal(room.shape, "rectangle");
+  assert.equal(room.height, 8);
+  assert.equal(room.length, 10);
+  assert.equal(room.width, 10);
+  assert.equal(typeof room.doors, "number");
+  assert.equal(typeof room.windows, "number");
+}
+const leftRoom = sched.rooms.find((r) => r.name === "Left");
+const rightRoom = sched.rooms.find((r) => r.name === "Right");
+assert.equal(leftRoom.doors, 1);
+assert.equal(leftRoom.windows, 1);
+assert.equal(rightRoom.doors, 1); // the duplicate drawing still belongs to Right
+assert.equal(rightRoom.windows, 0);
+// Drywall Estimator roomTakeoff: wallSqFt = 2 * (length + width) * height, ceiling = length * width.
+// Shared walls are inside that perimeter on purpose; walls[] is the deduped schedule.
+assert.equal(2 * (leftRoom.length + leftRoom.width) * leftRoom.height, 320);
+assert.equal(leftRoom.length * leftRoom.width, 100);
+
+// a second door far enough along the wall is a different opening
+const pair = emptyPlan();
+const long = addRoom(pair, "Hall", sq(0, 0, 20, 10));
+pair.openings.push(makeOpening(long, 0, 4, "door", 3), makeOpening(long, 0, 16, "door", 3));
+const pairSched = wallSchedule(pair);
+const bottom = pairSched.walls.find((w) => w.openings.length === 2);
+assert.ok(bottom);
+assert.equal(bottom.kind, "exterior");
+assert.equal(bottom.openings.filter((o) => o.type === "door").length, 2);
+// a window on top of a door is not the same opening
+pair.openings.push(makeOpening(long, 0, 4, "window", 3));
+const mixed = wallSchedule(pair);
+const mixedBottom = mixed.walls.find((w) => w.lengthFt === 20);
+assert.equal(mixedBottom.openings.filter((o) => o.type === "door" && o.widthFt === 3).length, 2);
+assert.equal(mixedBottom.openings.filter((o) => o.type === "window").length, 1);
+
+// floors repeat the plan; the wall list stays one floor and building totals scale
+share.floors = 3;
+share.wallHeight = 9;
+const stacked = wallSchedule(share);
+assert.equal(stacked.floors, 3);
+assert.equal(stacked.wallHeightFt, 9);
+assert.equal(stacked.walls.length, sched.walls.length);
+assert.equal(stacked.oneFloor.exteriorLF, 60);
+assert.equal(stacked.oneFloor.grossFaceSqFt, 60 * 9 + 10 * 9 * 2);
+assert.equal(stacked.building.exteriorLF, 180);
+assert.equal(stacked.building.interiorLF, 30);
+assert.equal(stacked.building.doors, 3);
+assert.equal(stacked.building.windows, 3);
+assert.equal(stacked.building.netFaceSqFt, stacked.oneFloor.netFaceSqFt * 3);
+assert.equal(stacked.rooms[0].height, 9);
+
+// a short wall clips the deduction to the wall height, and the file still reports the 7 ft assumption
+const short = emptyPlan();
+short.wallHeight = 6;
+const box = addRoom(short, "Box", sq(0, 0, 12, 10));
+short.openings.push(makeOpening(box, 0, 6, "door", 3));
+const shortSched = wallSchedule(short);
+assert.equal(shortSched.wallHeightFt, 6);
+assert.equal(shortSched.walls.find((w) => w.openings.length).openings[0].heightFt, 7);
+assert.equal(shortSched.oneFloor.openingFaceSqFt, 3 * 6 * 1); // deducted only up to the wall
+assert.equal(drywallQuantities({ rooms: short.rooms, openings: short.openings, wallHeight: 100 }).heightFt, 30);
+assert.equal(drywallQuantities({ rooms: [], openings: [] }).heightFt, 8);
+
+// L-shape becomes the box with the same perimeter and the same area (15 × 5)
+const lPlan = emptyPlan();
+addRoom(lPlan, "Elbow", L);
+const lRoom = wallSchedule(lPlan).rooms[0];
+assert.equal(lRoom.shape, "equivalent");
+assert.equal(lRoom.length, 15);
+assert.equal(lRoom.width, 5);
+assert.equal(lRoom.areaSqFt, 75);
+assert.equal(lRoom.perimeterFt, 40);
+assert.equal(2 * (lRoom.length + lRoom.width) * lRoom.height, 40 * 8);
+assert.equal(lRoom.length * lRoom.width, 75);
+
+// a rotated square is still a rectangle
+const diamondRoom = [{ x: 5, y: 0 }, { x: 10, y: 5 }, { x: 5, y: 10 }, { x: 0, y: 5 }];
+const diamondSides = rectangleSides(diamondRoom);
+close(diamondSides.length, 5 * Math.SQRT2);
+close(diamondSides.width, 5 * Math.SQRT2);
+assert.equal(roomBox(diamondRoom).shape, "rectangle");
+
+// a regular hexagon has no equal-perimeter equal-area rectangle, so the perimeter is split
+// and the real ceiling stays on areaSqFt
+const hex = [];
+for (let i = 0; i < 6; i += 1) {
+  const a = (i * Math.PI) / 3;
+  hex.push({ x: 10 * Math.cos(a), y: 10 * Math.sin(a) });
+}
+const hexBox = roomBox(hex);
+assert.equal(hexBox.shape, "perimeter");
+close(2 * (hexBox.length + hexBox.width), hexBox.perimeterFt);
+assert.ok(Math.abs(hexBox.length * hexBox.width - hexBox.areaSqFt) > 1);
+
+// sample house: schedule totals match the plan, every opening is kept, rooms are rectangles
+const sampleSched = wallSchedule(s);
+assert.equal(sampleSched.name, s.buildingName);
+assert.equal(sampleSched.oneFloor.exteriorLF, st.exteriorLF);
+assert.equal(sampleSched.oneFloor.interiorLF, st.interiorLF);
+assert.equal(sampleSched.oneFloor.wallLF, st.wallLF);
+assert.equal(sampleSched.oneFloor.ceilingSqFt, 780);
+assert.equal(sampleSched.oneFloor.doors, 6);
+assert.equal(sampleSched.oneFloor.windows, 6);
+const sampleOpenings = sampleSched.walls.flatMap((w) => w.openings);
+assert.equal(sampleOpenings.length, 12);
+close(sampleOpenings.reduce((sum, o) => sum + o.widthFt, 0), s.openings.reduce((sum, o) => sum + o.width, 0));
+assert.equal(sampleSched.rooms.length, 6);
+assert.ok(sampleSched.rooms.every((r) => r.shape === "rectangle"));
+assert.equal(sampleSched.rooms.reduce((sum, r) => sum + r.areaSqFt, 0), 780);
+const wideDoor = sampleSched.walls.find((w) => w.openings.some((o) => o.type === "door" && o.widthFt === 6));
+assert.equal(wideDoor.kind, "interior");
+assert.equal(wideDoor.sides, 2);
+// overlapping rooms: ceiling is the union, room areas still sum
+const ovSched = wallSchedule(ov);
+assert.equal(ovSched.oneFloor.ceilingSqFt, 150);
+assert.equal(ovSched.rooms.reduce((sum, r) => sum + r.areaSqFt, 0), 200);
+assert.equal(ovSched.oneFloor.exteriorLF, 50);
+assert.equal(ovSched.oneFloor.interiorLF, 20);
+
+// matches the worked example in SCHEMA.md: 10×10 room, one 3 ft door, 8 ft walls
+const ex = emptyPlan();
+const exRoom = addRoom(ex, "Room 1", sq(0, 0, 10, 10));
+ex.openings.push(makeOpening(exRoom, 0, 5, "door", 3));
+const exSched = wallSchedule(ex);
+assert.equal(exSched.oneFloor.exteriorLF, 40);
+assert.equal(exSched.oneFloor.grossFaceSqFt, 320);
+assert.equal(exSched.oneFloor.openingFaceSqFt, 21);
+assert.equal(exSched.oneFloor.netFaceSqFt, 299);
+assert.equal(exSched.walls.length, 4);
+assert.equal(exSched.walls.filter((w) => w.openings.length).length, 1);
+assert.equal(exSched.rooms[0].doors, 1);
+assert.equal(exSched.rooms[0].length * exSched.rooms[0].width, 100);
+
+// empty plan is a valid file with nothing in it
+const emptySched = wallSchedule(emptyPlan());
+assert.equal(emptySched.schema, "urban-dev/wall-schedule");
+assert.equal(emptySched.walls.length, 0);
+assert.equal(emptySched.rooms.length, 0);
+assert.equal(emptySched.oneFloor.wallLF, 0);
+assert.equal(emptySched.oneFloor.netFaceSqFt, 0);
+assert.equal(emptySched.building.wallLF, 0);
+
+// wall height survives save/load and hostile values clamp into 6..30
+const withHeight = samplePlan();
+withHeight.wallHeight = 9.5;
+assert.equal(parsePlan(serializePlan(withHeight)).wallHeight, 9.5);
+assert.equal(parsePlan({ rooms: [], wallHeight: 40 }).wallHeight, 30);
+assert.equal(parsePlan({ rooms: [], wallHeight: 2 }).wallHeight, 6);
+assert.equal(parsePlan({ rooms: [], wallHeight: true }).wallHeight, 8);
+assert.equal(parsePlan({ rooms: [] }).wallHeight, DEFAULT_WALL_HEIGHT);
 
 console.log("All plan tests passed.");

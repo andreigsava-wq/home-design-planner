@@ -228,6 +228,7 @@ a:hover { color: var(--accent-deep); }
 .results .actions .btn-ghost { background: transparent; border: 1px solid var(--results-line); color: var(--results-ink); }
 .results .actions .btn-ghost:hover { background: #26221e; }
 .results .hint { color: var(--results-muted); }
+.results .hint a { color: #e4c2b2; }
 
 .assumptions { margin-top: 20px; color: var(--ink-soft); font-size: 0.95rem; }
 .assumptions h2 { margin: 0 0 8px; font-family: var(--font-serif); font-size: 1.2rem; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
