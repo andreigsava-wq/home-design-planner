@@ -8,7 +8,7 @@ I'm a drywall estimator, so I think in square feet and linear feet. This is the 
 
 **Try it live:** https://andreigsava-wq.github.io/home-design-planner/
 
-![The planner in a browser: a six-room sample plan on a grid, with live totals, building fields and a cost estimate on the right.](screenshot.png)
+![The planner in a browser: a six-room sample plan on a grid, with live totals including drywall face, building fields and a cost estimate on the right.](screenshot.png)
 
 <img src="screenshot-phone.png" alt="The same planner on a phone." width="280">
 
