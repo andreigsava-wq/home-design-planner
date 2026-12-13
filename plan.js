@@ -473,6 +473,7 @@ export function emptyPlan() {
     buildingName: "My building",
     floors: 1, // identical floors stacked on this footprint
     units: 1, // dwelling units in the whole building
+    ceilingHeightFt: 8, // wall height the Drywall Estimator uses when it reads this plan
     rooms: [],
     openings: [],
     labels: [],
@@ -551,6 +552,7 @@ export function parsePlan(input) {
   plan.buildingName = typeof raw.buildingName === "string" && raw.buildingName.trim() ? raw.buildingName.trim().slice(0, 60) : "My building";
   plan.floors = Math.round(clampNum(raw.floors, 1, 200, 1));
   plan.units = Math.round(clampNum(raw.units, 0, 5000, 1));
+  plan.ceilingHeightFt = clampNum(raw.ceilingHeightFt, 6, 30, 8);
   const ids = new Set();
   for (const r of raw.rooms.slice(0, 500)) {
     if (!r || !Array.isArray(r.points)) continue;
@@ -597,6 +599,33 @@ export function serializePlan(plan) {
 
 export const BUILDING_TYPE_SCHEMA = "urban-dev/building-type";
 export const BUILDING_TYPE_VERSION = 1;
+export const FLOOR_PLAN_SCHEMA = "urban-dev/floor-plan";
+export const FLOOR_PLAN_VERSION = 1;
+
+/** Tagged floor plan for the Drywall Estimator (schema "urban-dev/floor-plan", see SCHEMA.md). */
+export function floorPlanFile(plan) {
+  const height = clampNum(plan.ceilingHeightFt, 6, 30, 8);
+  return {
+    schema: FLOOR_PLAN_SCHEMA,
+    version: FLOOR_PLAN_VERSION,
+    source: "home-design-planner",
+    buildingName: (plan.buildingName || "My building").slice(0, 60),
+    ceilingHeightFt: height,
+    rooms: plan.rooms.map((r) => ({
+      id: r.id,
+      name: r.name,
+      points: r.points.map((p) => ({ x: p.x, y: p.y })),
+    })),
+    openings: plan.openings.map((o) => ({
+      id: o.id,
+      type: o.type,
+      roomId: o.roomId,
+      edge: o.edge,
+      t: o.t,
+      width: o.width,
+    })),
+  };
+}
 
 /** Gross floor area and EXAMPLE cost of the whole building: footprint x floors. */
 export function buildingTotals(plan) {
