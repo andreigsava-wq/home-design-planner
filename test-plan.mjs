@@ -4,7 +4,7 @@ import {
   projectToSegment, nearestWall, makeOpening, openingGeometry, inwardNormal, collinearOverlap,
   planTotals, estimateCost, FINISH_LEVELS, emptyPlan, addRoom, removeRoom, translateRoom,
   samplePlan, parsePlan, serializePlan, formatFeet, formatMoney, unionArea, isSimplePolygon, isValidRoomShape,
-  wallStats, segmentsIntersect, buildingType, buildingTotals,
+  wallStats, segmentsIntersect, buildingType, buildingTotals, floorPlanFile,
 } from "./plan.js";
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -254,5 +254,31 @@ assert.equal(bpJunk.buildingName, "My building");
 assert.equal(parsePlan({ rooms: [], floors: null }).floors, 1);
 // overlap still counted once in the exported footprint
 assert.equal(buildingTotals(ov).footprintSqFt, 150);
+
+// ---- floor plan for the Drywall Estimator ----
+assert.equal(emptyPlan().ceilingHeightFt, 8);
+assert.equal(parsePlan({ rooms: [] }).ceilingHeightFt, 8);
+assert.equal(parsePlan({ rooms: [], ceilingHeightFt: 9.5 }).ceilingHeightFt, 9.5);
+assert.equal(parsePlan({ rooms: [], ceilingHeightFt: 100 }).ceilingHeightFt, 30);
+assert.equal(parsePlan({ rooms: [], ceilingHeightFt: 2 }).ceilingHeightFt, 6);
+assert.equal(parsePlan({ rooms: [], ceilingHeightFt: "tall" }).ceilingHeightFt, 8);
+const savedHeight = parsePlan(serializePlan({ ...samplePlan(), ceilingHeightFt: 9 }));
+assert.equal(savedHeight.ceilingHeightFt, 9);
+const fpPlan = samplePlan();
+fpPlan.buildingName = "Sample house";
+fpPlan.ceilingHeightFt = 9;
+const fp = floorPlanFile(fpPlan);
+assert.equal(fp.schema, "urban-dev/floor-plan");
+assert.equal(fp.version, 1);
+assert.equal(fp.source, "home-design-planner");
+assert.equal(fp.buildingName, "Sample house");
+assert.equal(fp.ceilingHeightFt, 9);
+assert.equal(fp.rooms.length, fpPlan.rooms.length);
+assert.ok(fp.rooms.every((r) => r.points.length >= 3 && r.id && r.name));
+assert.equal(fp.openings.length, fpPlan.openings.length);
+assert.ok(fp.openings.every((o) => (o.type === "door" || o.type === "window") && o.roomId && Number.isInteger(o.edge)));
+// the unlabeled Export JSON carries the same height, which the Drywall Estimator also reads
+assert.equal(JSON.parse(serializePlan(fpPlan)).ceilingHeightFt, 9);
+assert.equal(floorPlanFile({ ...emptyPlan(), ceilingHeightFt: 3 }).ceilingHeightFt, 6);
 
 console.log("All plan tests passed.");

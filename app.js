@@ -3,7 +3,7 @@ import {
   addRoom, bounds, centroid, collinearOverlap, cleanPolygon, dist, edgeOf, emptyPlan, estimateCost, formatFeet,
   formatMoney, formatNumber, inwardNormal, makeOpening, newId, nearestWall, openingGeometry,
   parsePlan, planTotals, pointInPolygon, projectToSegment, rectPoints, removeRoom, roomStats,
-  samplePlan, serializePlan, snap, translateRoom, isValidRoomShape, buildingTotals, buildingType,
+  samplePlan, serializePlan, snap, translateRoom, isValidRoomShape, buildingTotals, buildingType, floorPlanFile,
 } from "./plan.js";
 
 const STORAGE_KEY = "home-design-planner:v1";
@@ -1002,6 +1002,7 @@ function bindInputs() {
     $("#bname").value = plan.buildingName;
     $("#floors").value = plan.floors;
     $("#units").value = plan.units;
+    $("#ceiling").value = plan.ceilingHeightFt;
   };
   sync();
   bindInputs.sync = sync;
@@ -1020,6 +1021,7 @@ function bindInputs() {
   bindNum("#contingency", 0, 100, (n) => (plan.contingency = n));
   bindNum("#floors", 1, 200, (n) => (plan.floors = Math.round(n)));
   bindNum("#units", 0, 5000, (n) => (plan.units = Math.round(n)));
+  bindNum("#ceiling", 6, 30, (n) => (plan.ceilingHeightFt = n));
   $("#bname").addEventListener("input", (e) => {
     plan.buildingName = e.target.value.trim().slice(0, 60) || "My building";
     save();
@@ -1182,6 +1184,16 @@ $("#export-building").addEventListener("click", () => {
   const slug = bt.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "building";
   download(`${slug}.building-type.json`, new Blob([JSON.stringify(bt, null, 2)], { type: "application/json" }));
   setStatus(`Exported ${slug}.building-type.json. In the City Planner, use "Import from Home Design Planner" or Send to City.`);
+});
+$("#export-drywall").addEventListener("click", () => {
+  if (!plan.rooms.length) {
+    setStatus("Draw the rooms first, then export the floor plan for the Drywall Estimator.");
+    return;
+  }
+  const file = floorPlanFile(plan);
+  const slug = file.buildingName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "plan";
+  download(`${slug}.floor-plan.json`, new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
+  setStatus(`Exported ${slug}.floor-plan.json. In the Drywall Estimator, import that file on Plan takeoff.`);
 });
 
 // ---------- start ----------
