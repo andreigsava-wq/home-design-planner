@@ -20,14 +20,6 @@ export const FINISH_LEVELS = {
 export const DEFAULT_RATE = 150; // EXAMPLE $/SF
 export const DEFAULT_CONTINGENCY = 10; // EXAMPLE percent
 
-/** Ceiling height for the wall schedule. Same range the Drywall Estimator accepts. */
-export const DEFAULT_WALL_HEIGHT = 8;
-export const MIN_WALL_HEIGHT = 6;
-export const MAX_WALL_HEIGHT = 30;
-/** Opening heights the Drywall Estimator deducts: doors 3×7 ft, windows 3×5 ft. Widths come from the drawing. */
-export const DOOR_OPENING_HEIGHT = 7;
-export const WINDOW_OPENING_HEIGHT = 5;
-
 let idCounter = 0;
 export function newId(prefix = "id") {
   idCounter += 1;
@@ -351,38 +343,13 @@ export function collinearOverlap(a1, b1, a2, b2, tol = 1e-4) {
   return Math.max(0, hi - lo);
 }
 
-function intervalOverlap(a0, a1, b0, b1) {
-  return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
-}
-
-/** Two records of the same opening (one on each room of a shared wall) collapse to the wider one. */
-function dedupeOpenings(list) {
-  const sorted = list
-    .map((o) => ({ type: o.type, lo: o.lo, hi: o.hi, widthFt: o.hi - o.lo }))
-    .sort((a, b) => a.lo - b.lo || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
-  const kept = [];
-  for (const o of sorted) {
-    const prev = kept.find((k) => k.type === o.type && intervalOverlap(k.lo, k.hi, o.lo, o.hi) > 0.5 * Math.min(k.widthFt, o.widthFt) - 1e-9);
-    if (!prev) kept.push({ ...o });
-    else if (o.widthFt > prev.widthFt) {
-      prev.lo = o.lo;
-      prev.hi = o.hi;
-      prev.widthFt = o.widthFt;
-    }
-  }
-  return kept;
-}
-
 /**
- * Unique wall pieces. Collinear edges from any rooms are merged so a wall drawn twice counts once.
- * Each piece is classed by looking just past both faces: room on both sides is interior, otherwise exterior.
- * Openings whose centre lies on the piece are attached, and a door drawn on both faces of a shared wall
- * is kept once. This stays right when rooms share walls, overlap, or leave gaps.
+ * Unique wall length. Collinear edges from any rooms are merged so a wall drawn twice counts once.
+ * Each merged piece is then classed by looking just past both faces: if there is room on both sides it is
+ * an interior wall, otherwise exterior. This stays right when rooms share walls, overlap, or leave gaps.
  */
-export function wallPieces(plan) {
+export function wallStats(plan) {
   const groups = [];
-  const openings = Array.isArray(plan.openings) ? plan.openings : [];
-  const height = wallHeightOf(plan);
   for (const room of plan.rooms) {
     for (let e = 0; e < room.points.length; e += 1) {
       const { a, b } = edgeOf(room, e);
@@ -397,40 +364,28 @@ export function wallPieces(plan) {
       const c = a.x * uy - a.y * ux; // signed distance of the line from the origin
       let g = groups.find((q) => Math.abs(q.ux * uy - q.uy * ux) < 1e-9 && Math.abs(q.c - c) < 1e-4);
       if (!g) {
-        g = { ux, uy, c, spans: [], openings: [] };
+        g = { ux, uy, c, spans: [] };
         groups.push(g);
       }
       const s1 = a.x * g.ux + a.y * g.uy;
       const s2 = b.x * g.ux + b.y * g.uy;
       g.spans.push([Math.min(s1, s2), Math.max(s1, s2)]);
-      for (const o of openings) {
-        if (!o || o.roomId !== room.id || o.edge !== e) continue;
-        if (o.type !== "door" && o.type !== "window") continue;
-        if (!(o.width > 0)) continue;
-        const t = Math.max(0, Math.min(1, Number(o.t)));
-        if (!Number.isFinite(t)) continue;
-        const center = s1 + (s2 - s1) * t;
-        const half = o.width / 2;
-        g.openings.push({ type: o.type, lo: center - half, hi: center + half });
-      }
     }
   }
   const inAnyRoom = (p) => plan.rooms.some((r) => pointInPolygon(p, r.points));
-  const pieces = [];
+  let unique = 0;
+  let exterior = 0;
+  let interior = 0;
   for (const g of groups) {
     const cuts = [...new Set(g.spans.flat())].sort((m, n) => m - n);
-    const covered = [];
     for (let k = 0; k + 1 < cuts.length; k += 1) {
       const s0 = cuts[k];
       const s1 = cuts[k + 1];
       if (s1 - s0 < EPS) continue;
       const sm = (s0 + s1) / 2;
       if (!g.spans.some(([lo, hi]) => lo <= sm && sm <= hi)) continue;
-      covered.push([s0, s1]);
-    }
-    covered.forEach(([s0, s1], index) => {
       const len = s1 - s0;
-      const sm = (s0 + s1) / 2;
+      unique += len;
       // point on the wall: origin-projection along the normal plus distance along the line
       const nx = g.uy;
       const ny = -g.ux;
@@ -439,48 +394,11 @@ export function wallPieces(plan) {
       const off = 0.01;
       const sideA = inAnyRoom({ x: px + nx * off, y: py + ny * off });
       const sideB = inAnyRoom({ x: px - nx * off, y: py - ny * off });
-      const kind = sideA && sideB ? "interior" : "exterior";
-      const last = index === covered.length - 1;
-      const onPiece = g.openings.filter((o) => {
-        const center = (o.lo + o.hi) / 2;
-        if (center < s0 - 1e-6) return false;
-        return last ? center <= s1 + 1e-6 : center < s1 - 1e-6;
-      });
-      const pieceOpenings = dedupeOpenings(onPiece).map((o) => ({
-        type: o.type,
-        widthFt: Math.min(o.widthFt, len),
-        heightFt: o.type === "door" ? DOOR_OPENING_HEIGHT : WINDOW_OPENING_HEIGHT,
-      }));
-      pieces.push({
-        lengthFt: len,
-        heightFt: height,
-        kind,
-        sides: kind === "interior" ? 2 : 1,
-        openings: pieceOpenings,
-      });
-    });
-  }
-  return pieces;
-}
-
-/** Unique wall length, split into exterior and interior. Sum of wallPieces. */
-export function wallStats(plan) {
-  let unique = 0;
-  let exterior = 0;
-  let interior = 0;
-  for (const piece of wallPieces(plan)) {
-    unique += piece.lengthFt;
-    if (piece.kind === "interior") interior += piece.lengthFt;
-    else exterior += piece.lengthFt;
+      if (sideA && sideB) interior += len;
+      else exterior += len;
+    }
   }
   return { uniqueLF: unique, exteriorLF: exterior, interiorLF: interior };
-}
-
-/** Wall height in feet, clamped to the range the Drywall Estimator accepts (6 to 30). */
-export function wallHeightOf(plan) {
-  const n = Number(plan && plan.wallHeight);
-  if (!Number.isFinite(n)) return DEFAULT_WALL_HEIGHT;
-  return Math.min(MAX_WALL_HEIGHT, Math.max(MIN_WALL_HEIGHT, n));
 }
 
 export function planTotals(plan) {
@@ -555,7 +473,7 @@ export function emptyPlan() {
     buildingName: "My building",
     floors: 1, // identical floors stacked on this footprint
     units: 1, // dwelling units in the whole building
-    wallHeight: DEFAULT_WALL_HEIGHT, // EXAMPLE ceiling height, feet, for the drywall schedule
+    ceilingHeightFt: 8, // wall height the Drywall Estimator uses when it reads this plan
     rooms: [],
     openings: [],
     labels: [],
@@ -634,7 +552,7 @@ export function parsePlan(input) {
   plan.buildingName = typeof raw.buildingName === "string" && raw.buildingName.trim() ? raw.buildingName.trim().slice(0, 60) : "My building";
   plan.floors = Math.round(clampNum(raw.floors, 1, 200, 1));
   plan.units = Math.round(clampNum(raw.units, 0, 5000, 1));
-  plan.wallHeight = clampNum(raw.wallHeight, MIN_WALL_HEIGHT, MAX_WALL_HEIGHT, DEFAULT_WALL_HEIGHT);
+  plan.ceilingHeightFt = clampNum(raw.ceilingHeightFt, 6, 30, 8);
   const ids = new Set();
   for (const r of raw.rooms.slice(0, 500)) {
     if (!r || !Array.isArray(r.points)) continue;
@@ -681,6 +599,33 @@ export function serializePlan(plan) {
 
 export const BUILDING_TYPE_SCHEMA = "urban-dev/building-type";
 export const BUILDING_TYPE_VERSION = 1;
+export const FLOOR_PLAN_SCHEMA = "urban-dev/floor-plan";
+export const FLOOR_PLAN_VERSION = 1;
+
+/** Tagged floor plan for the Drywall Estimator (schema "urban-dev/floor-plan", see SCHEMA.md). */
+export function floorPlanFile(plan) {
+  const height = clampNum(plan.ceilingHeightFt, 6, 30, 8);
+  return {
+    schema: FLOOR_PLAN_SCHEMA,
+    version: FLOOR_PLAN_VERSION,
+    source: "home-design-planner",
+    buildingName: (plan.buildingName || "My building").slice(0, 60),
+    ceilingHeightFt: height,
+    rooms: plan.rooms.map((r) => ({
+      id: r.id,
+      name: r.name,
+      points: r.points.map((p) => ({ x: p.x, y: p.y })),
+    })),
+    openings: plan.openings.map((o) => ({
+      id: o.id,
+      type: o.type,
+      roomId: o.roomId,
+      edge: o.edge,
+      t: o.t,
+      width: o.width,
+    })),
+  };
+}
 
 /** Gross floor area and EXAMPLE cost of the whole building: footprint x floors. */
 export function buildingTotals(plan) {
@@ -712,172 +657,5 @@ export function buildingType(plan) {
       finishMultiplier: b.cost.multiplier,
       contingencyPercent: plan.contingency,
     },
-  };
-}
-
-export const WALL_SCHEDULE_SCHEMA = "urban-dev/wall-schedule";
-export const WALL_SCHEDULE_VERSION = 1;
-
-/**
- * Side lengths of a rectangle (rotated rectangles included). Null for any other shape.
- * length is the longer side.
- */
-export function rectangleSides(points) {
-  if (!Array.isArray(points) || points.length !== 4) return null;
-  const lens = [];
-  for (let i = 0; i < 4; i += 1) lens.push(dist(points[i], points[(i + 1) % 4]));
-  if (lens.some((l) => l < EPS)) return null;
-  for (let i = 0; i < 4; i += 1) {
-    const a = points[i];
-    const b = points[(i + 1) % 4];
-    const c = points[(i + 2) % 4];
-    const dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
-    if (Math.abs(dot) > 1e-4 * lens[i] * lens[(i + 1) % 4]) return null;
-  }
-  if (Math.abs(lens[0] - lens[2]) > 1e-3 || Math.abs(lens[1] - lens[3]) > 1e-3) return null;
-  const length = Math.max(lens[0], lens[1]);
-  const width = Math.min(lens[0], lens[1]);
-  if (Math.abs(polygonArea(points) - length * width) > 1e-2) return null;
-  return { length, width };
-}
-
-/**
- * A length and width the Drywall Estimator can multiply.
- * Rectangles pass through. Other shapes use the box with the same perimeter and the same area
- * when that box exists (2*(L+W) = perimeter and L*W = area). Very round outlines have no such box;
- * those split the perimeter into a square so the wall area still matches, and areaSqFt keeps the real ceiling.
- */
-export function roomBox(points) {
-  const perimeterFt = polygonPerimeter(points);
-  const areaSqFt = polygonArea(points);
-  const rect = rectangleSides(points);
-  if (rect) return { ...rect, shape: "rectangle", perimeterFt, areaSqFt };
-  const half = perimeterFt / 2;
-  const disc = half * half - 4 * areaSqFt;
-  if (disc >= -1e-6 && areaSqFt > EPS) {
-    const d = Math.sqrt(Math.max(0, disc));
-    return {
-      length: (half + d) / 2,
-      width: Math.max(0, (half - d) / 2),
-      shape: "equivalent",
-      perimeterFt,
-      areaSqFt,
-    };
-  }
-  const side = perimeterFt / 4;
-  return { length: side, width: side, shape: "perimeter", perimeterFt, areaSqFt };
-}
-
-/**
- * Drywall quantities for one floor.
- * Exterior walls are finished on the room side only (1). Interior walls, including a wall two rooms share, are finished both sides (2).
- * An opening deducts drawn width × assumed height (7 ft door, 5 ft window), on each finished side, and never more than the wall height.
- */
-export function drywallQuantities(plan) {
-  const heightFt = wallHeightOf(plan);
-  const pieces = wallPieces(plan);
-  let exteriorLF = 0;
-  let interiorLF = 0;
-  let openingFaceSqFt = 0;
-  let doors = 0;
-  let windows = 0;
-  for (const piece of pieces) {
-    if (piece.kind === "interior") interiorLF += piece.lengthFt;
-    else exteriorLF += piece.lengthFt;
-    for (const opening of piece.openings) {
-      const deductH = Math.min(opening.heightFt, heightFt);
-      openingFaceSqFt += opening.widthFt * deductH * piece.sides;
-      if (opening.type === "door") doors += 1;
-      else windows += 1;
-    }
-  }
-  const grossFaceSqFt = exteriorLF * heightFt + interiorLF * heightFt * 2;
-  return {
-    heightFt,
-    exteriorLF,
-    interiorLF,
-    wallLF: exteriorLF + interiorLF,
-    ceilingSqFt: planTotals(plan).totalSqFt,
-    grossFaceSqFt,
-    openingFaceSqFt,
-    netFaceSqFt: Math.max(0, grossFaceSqFt - openingFaceSqFt),
-    doors,
-    windows,
-    pieces,
-  };
-}
-
-/** Wall schedule for the Drywall Estimator (schema "urban-dev/wall-schedule", see SCHEMA.md). */
-export function wallSchedule(plan) {
-  const q = drywallQuantities(plan);
-  const floors = Math.max(1, Math.round(Number(plan.floors) || 1));
-  const r2 = (n) => Math.round(n * 100) / 100;
-  const openings = Array.isArray(plan.openings) ? plan.openings : [];
-  const oneFloor = {
-    exteriorLF: r2(q.exteriorLF),
-    interiorLF: r2(q.interiorLF),
-    wallLF: r2(q.wallLF),
-    ceilingSqFt: r2(q.ceilingSqFt),
-    grossFaceSqFt: r2(q.grossFaceSqFt),
-    openingFaceSqFt: r2(q.openingFaceSqFt),
-    netFaceSqFt: r2(q.netFaceSqFt),
-    doors: q.doors,
-    windows: q.windows,
-  };
-  const timesFloors = (n) => r2(n * floors);
-  return {
-    schema: WALL_SCHEDULE_SCHEMA,
-    version: WALL_SCHEDULE_VERSION,
-    source: "home-design-planner",
-    name: plan.buildingName || "My building",
-    floors,
-    wallHeightFt: r2(q.heightFt),
-    note: "One floor of unique walls. A shared wall is listed once. Interior walls are finished both sides (sides 2); exterior walls on the room side only (sides 1). EXAMPLE wall height. rooms[] uses the Drywall Estimator fields length, width, height, doors, and windows, and counts a shared wall in each room. walls[] does not. Multiply one-floor quantities by floors for the whole building.",
-    openingAssumptions: {
-      doorHeightFt: DOOR_OPENING_HEIGHT,
-      windowHeightFt: WINDOW_OPENING_HEIGHT,
-      estimatorDoorSqFt: 21,
-      estimatorWindowSqFt: 15,
-      note: "The Drywall Estimator quick calculator deducts 21 sq ft per door and 15 sq ft per window and ignores drawn width. openingFaceSqFt uses the drawn width times these heights, once per finished side.",
-    },
-    oneFloor,
-    building: {
-      floors,
-      exteriorLF: timesFloors(q.exteriorLF),
-      interiorLF: timesFloors(q.interiorLF),
-      wallLF: timesFloors(q.wallLF),
-      ceilingSqFt: timesFloors(q.ceilingSqFt),
-      grossFaceSqFt: timesFloors(q.grossFaceSqFt),
-      openingFaceSqFt: timesFloors(q.openingFaceSqFt),
-      netFaceSqFt: timesFloors(q.netFaceSqFt),
-      doors: q.doors * floors,
-      windows: q.windows * floors,
-    },
-    walls: q.pieces.map((piece) => ({
-      lengthFt: r2(piece.lengthFt),
-      heightFt: r2(piece.heightFt),
-      kind: piece.kind,
-      sides: piece.sides,
-      openings: piece.openings.map((o) => ({
-        type: o.type,
-        widthFt: r2(o.widthFt),
-        heightFt: o.heightFt,
-      })),
-    })),
-    rooms: plan.rooms.map((room) => {
-      const box = roomBox(room.points);
-      const mine = openings.filter((o) => o.roomId === room.id);
-      return {
-        name: room.name || "Room",
-        length: r2(box.length),
-        width: r2(box.width),
-        height: r2(q.heightFt),
-        doors: mine.filter((o) => o.type === "door").length,
-        windows: mine.filter((o) => o.type === "window").length,
-        shape: box.shape,
-        perimeterFt: r2(box.perimeterFt),
-        areaSqFt: r2(box.areaSqFt),
-      };
-    }),
   };
 }

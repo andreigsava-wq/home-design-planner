@@ -69,7 +69,21 @@ a:hover { color: var(--accent-deep); }
   padding: 28px 0 72px;
 }
 
-.site-header { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 24px; }
+.site-header { margin-bottom: 24px; }
+.site-header-row { display: flex; align-items: flex-start; gap: 14px; }
+.hero-cutaway {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 12px;
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+}
+@media (max-width: 560px) {
+  .hero-cutaway { max-height: 160px; }
+}
 .mark { flex: 0 0 auto; width: 44px; height: 44px; margin-top: 2px; }
 .site-header h1 {
   margin: 0;
@@ -228,7 +242,6 @@ a:hover { color: var(--accent-deep); }
 .results .actions .btn-ghost { background: transparent; border: 1px solid var(--results-line); color: var(--results-ink); }
 .results .actions .btn-ghost:hover { background: #26221e; }
 .results .hint { color: var(--results-muted); }
-.results .hint a { color: #e4c2b2; }
 
 .assumptions { margin-top: 20px; color: var(--ink-soft); font-size: 0.95rem; }
 .assumptions h2 { margin: 0 0 8px; font-family: var(--font-serif); font-size: 1.2rem; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
