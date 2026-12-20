@@ -1146,7 +1146,7 @@ function exportPng() {
   draw();
 }
 $("#export-png").addEventListener("click", exportPng);
-const BUILDING_LIBRARY_KEY = "thaeta.urban-dev.building-types";
+const BUILDING_LIBRARY_KEY = "urban-dev.building-types";
 function sendToCity() {
   if (!plan.rooms.length) {
     setStatus("Draw the building first, then send it to the City Planner.");
